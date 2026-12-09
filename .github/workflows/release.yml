@@ -1,0 +1,229 @@
+name: Release
+
+# Builds BPP for every supported platform, runs the shipped examples with
+# each binary, and packages the results in the layout of earlier releases.
+#
+# - Run manually (Actions tab > Release > Run workflow) for a trial: the
+#   packages are attached to the run as an artifact and nothing is published.
+# - Push a tag vX.Y.Z to make a release: the same steps run, then a DRAFT
+#   GitHub release is created with the packages (and bpp4DOC.pdf and
+#   msci-create.pdf) attached and the matching
+#   ChangeLog.md section as its notes. A maintainer reviews and publishes it.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: [ 'v*' ]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Check version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read version from src/bpp.h
+        id: v
+        run: |
+          major=$(awk '/#define VERSION_MAJOR/ {print $3}' src/bpp.h)
+          minor=$(awk '/#define VERSION_MINOR/ {print $3}' src/bpp.h)
+          patch=$(awk '/#define VERSION_PATCH/ {print $3}' src/bpp.h)
+          version="$major.$minor.$patch"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version in src/bpp.h: $version"
+
+      - name: Check tag matches version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if [ "$tag" != "v${{ steps.v.outputs.version }}" ]; then
+            echo "::error::Tag $tag does not match version ${{ steps.v.outputs.version }} in src/bpp.h"
+            exit 1
+          fi
+
+      - name: Check ChangeLog has an entry for this version
+        run: |
+          if ! bash .github/scripts/release-notes.sh "${{ steps.v.outputs.version }}" > /dev/null; then
+            msg="ChangeLog.md has no section '## [${{ steps.v.outputs.version }}]'"
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+              echo "::error::$msg"; exit 1
+            else
+              echo "::warning::$msg"
+            fi
+          fi
+
+  build-unix:
+    name: Build ${{ matrix.platform }}
+    needs: version
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-latest
+            make: make -f Makefile CC=gcc LDFLAGS=-static
+          - platform: linux-aarch64
+            runner: ubuntu-24.04-arm
+            make: make -f Makefile.ARM64 CC=gcc LDFLAGS=-static
+          - platform: macos-aarch64
+            runner: macos-15
+            make: make -f Makefile.ARM64 CC=clang
+          - platform: macos-x86_64
+            runner: macos-15-intel
+            make: make -f Makefile CC=clang
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build
+        run: |
+          cd src
+          ${{ matrix.make }} -j4
+
+      - name: Show binary
+        run: |
+          file src/bpp
+          src/bpp --version
+
+      - name: Run shipped examples
+        run: bash .github/scripts/test-examples.sh src/bpp examples
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bin-${{ matrix.platform }}
+          path: src/bpp
+          if-no-files-found: error
+
+  build-ppc64le:
+    name: Build linux-ppc64le
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install cross compiler and emulator
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-powerpc64le-linux-gnu qemu-user
+
+      - name: Build
+        # Generic build: Makefile.ARM64 with the NEON code switched off.
+        run: |
+          cd src
+          make -f Makefile.ARM64 CC=powerpc64le-linux-gnu-gcc \
+               NEONDEF= NEONOBJ= LDFLAGS=-static -j4
+
+      - name: Show binary
+        run: |
+          file src/bpp
+          qemu-ppc64le src/bpp --version
+
+      - name: Run small example under emulation
+        # Full example set is too slow under QEMU; yu2001 is small.
+        run: |
+          printf '#!/bin/sh\nexec qemu-ppc64le "%s" "$@"\n' "$PWD/src/bpp" > bpp-qemu
+          chmod +x bpp-qemu
+          bash .github/scripts/test-examples.sh ./bpp-qemu examples/yu2001
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bin-linux-ppc64le
+          path: src/bpp
+          if-no-files-found: error
+
+  build-windows:
+    name: Build win-x86_64
+    needs: version
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            make
+            mingw-w64-ucrt-x86_64-gcc
+
+      - name: Build
+        run: |
+          cd src
+          make -f Makefile CC=gcc LDFLAGS=-static -j4
+
+      - name: Show binary
+        run: |
+          ls -l src/bpp.exe
+          ldd src/bpp.exe || true
+          src/bpp.exe --version
+
+      - name: Run shipped examples
+        run: bash .github/scripts/test-examples.sh src/bpp.exe examples
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bin-win-x86_64
+          path: src/bpp.exe
+          if-no-files-found: error
+
+  package:
+    name: Package
+    needs: [ version, build-unix, build-ppc64le, build-windows ]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          path: bins
+
+      - name: Assemble packages
+        run: |
+          v="${{ needs.version.outputs.version }}"
+          for p in linux-x86_64 linux-aarch64 linux-ppc64le macos-aarch64 macos-x86_64; do
+            bash .github/scripts/package.sh "$v" "$p" "bins/bin-$p/bpp" dist
+          done
+          bash .github/scripts/package.sh "$v" win-x86_64 bins/bin-win-x86_64/bpp.exe dist
+          # The README links to these as release downloads.
+          cp bpp4DOC.pdf msci-create.pdf dist/
+          ls -l dist
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Create draft release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ version, package ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: dist
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${{ needs.version.outputs.version }}"
+          bash .github/scripts/release-notes.sh "$v" > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --draft \
+            --title "bpp v$v" \
+            --notes-file notes.md
