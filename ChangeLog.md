@@ -2,6 +2,15 @@
 All notable changes to `bpp` will be documented in this file.
 This project adheres to [Semantic Versioning](http://semver.org/).
 
+## [4.8.8] - 2026-12-08
+## Fixed
+ - example control files used the `finetune` syntax removed in v4.8.1, so
+   all examples except yu2001 were rejected by v4.8.7; they now use the
+   current syntax
+## Changed
+ - release packages are now built and tested automatically for all
+   platforms; every shipped example is run with each binary before release
+
 ## [4.8.7] - 2025-12-10
 ## Fixed
  - segfault when converting W to M in summary with --keep-labels option
