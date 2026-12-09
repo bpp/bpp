@@ -6,17 +6,14 @@ name: Release
 # - Run manually (Actions tab > Release > Run workflow) for a trial: the
 #   packages are attached to the run as an artifact and nothing is published.
 # - Push a tag vX.Y.Z to make a release: the same steps run, then a DRAFT
-#   GitHub release is created with the packages attached and the matching
+#   GitHub release is created with the packages (and bpp4DOC.pdf and
+#   msci-create.pdf) attached and the matching
 #   ChangeLog.md section as its notes. A maintainer reviews and publishes it.
 
 on:
   workflow_dispatch:
   push:
     tags: [ 'v*' ]
-    # TEMPORARY: lets the workflow be trialled from this branch before it is
-    # on master (workflow_dispatch only works for workflows on the default
-    # branch). Remove this line before merging.
-    branches: [ release-pipeline ]
 
 permissions:
   contents: read
@@ -195,6 +192,8 @@ jobs:
             bash .github/scripts/package.sh "$v" "$p" "bins/bin-$p/bpp" dist
           done
           bash .github/scripts/package.sh "$v" win-x86_64 bins/bin-win-x86_64/bpp.exe dist
+          # The README links to these as release downloads.
+          cp bpp4DOC.pdf msci-create.pdf dist/
           ls -l dist
 
       - uses: actions/upload-artifact@v7
